@@ -1,8 +1,21 @@
-<img src="assets/geminilink.png" alt="geminilink" width="72" />
+<p align="center">
+  <img src="assets/geminilink.png" alt="geminilink" width="84" />
+</p>
 
-# geminilink
+<h1 align="center">geminilink</h1>
 
-geminilink is a lightweight Windows desktop app that connects Gemini Chat to local files, agent skills, PowerShell commands, background processes, and Git through an authenticated HTTPS MCP server.
+<p align="center">
+  Lightweight Windows desktop app that connects Gemini Chat to local files, agent skills, PowerShell commands, background processes, and Git over an authenticated HTTPS MCP server.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ejafee/geminilink/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ejafee/geminilink/ci.yml?branch=main&logo=github&label=CI" alt="CI" /></a>
+  <a href="https://github.com/ejafee/geminilink/releases/latest"><img src="https://img.shields.io/github/v/release/ejafee/geminilink?label=release&color=7c6ff6" alt="release" /></a>
+  <a href="https://github.com/ejafee/geminilink/releases"><img src="https://img.shields.io/github/downloads/ejafee/geminilink/total?label=downloads&color=2ea043" alt="downloads" /></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-5b4fe9" alt="Windows 10 | 11" />
+  <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-0f766e" alt="MCP Streamable HTTP" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-7c6ff6" alt="license AGPL-3.0" /></a>
+</p>
 
 ## Prerequisites
 
