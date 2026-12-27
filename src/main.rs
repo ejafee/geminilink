@@ -1,14 +1,34 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod tunnel;
-use std::{
-    sync::mpsc::{self, Receiver, Sender},
-    time::Duration,
+
+use std::path::Path;
+use std::sync::{
+    mpsc::{self, Receiver, Sender},
+    Arc, Mutex,
 };
+use std::time::Duration;
+
+use files::RecoveryStore;
+use geminilink::{pairing_event_bridge, restore_with_approval, server, AppContext};
+use policy::{
+    display_path, ActivityCategory, ActivityLog, ActivityStatus, AppSettings, ApprovalBroker,
+    ApprovalRequest, FolderGrants, SettingsStore, SkillsConfig, UiCommand, UiEvent,
+};
+use runtime::ProcessManager;
 use tokio::{net::TcpListener, sync::mpsc as channel};
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-async fn session(events: Sender<String>, mut commands: channel::Receiver<String>) -> Result<()> {
+enum SessionCmd {
+    PairDecision(bool),
+    Stop,
+}
+
+async fn session(
+    ctx: AppContext,
+    status_only: bool,
+    mut session_cmds: channel::Receiver<SessionCmd>,
+) -> Result<()> {
     let origin = tunnel::origin().await?;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -17,86 +37,376 @@ async fn session(events: Sender<String>, mut commands: channel::Receiver<String>
         .local_addr()
         .map_err(|_| "Missing local address.")?
         .port();
+
     let (decide, decisions) = channel::channel(1);
+    let legacy_events = pairing_event_bridge(ctx.events.clone());
     let app = pairing::router(
         origin.clone(),
-        events.clone(),
+        legacy_events.clone(),
         decisions,
-        geminilink::probe(&origin, events.clone()),
+        server(&origin, ctx.clone(), status_only),
     );
-    let mut server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let mut funnel = tunnel::open(port, &origin, &events).await?;
-    let _ = events.send(format!("url:{origin}/mcp"));
-    let _ = events.send("status:Waiting for Gemini".into());
-    let _ = events.send("log:Started status-only service".into());
+    let mut http_server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut funnel = tunnel::open(port, &origin, &legacy_events).await?;
+
+    let mode_label = if status_only {
+        "status-only"
+    } else {
+        "full tools"
+    };
+    ctx.emit(UiEvent::Url(format!("{origin}/mcp")));
+    ctx.emit(UiEvent::GeminiConnected(false));
+    ctx.emit(UiEvent::Status("Waiting for Gemini".into()));
+    ctx.emit(UiEvent::Log(format!("Started {mode_label} service")));
+    ctx.record_activity(
+        ActivityCategory::Connection,
+        ActivityStatus::Ok,
+        format!("Started {mode_label} service"),
+    );
+
     loop {
         tokio::select! {
-            _=&mut server=>return Err("Local server stopped unexpectedly."),
-            _=funnel.wait()=>return Err("Funnel disconnected."),
-            msg=commands.recv()=>match msg.as_deref(){
-                Some("allow")=>{let _=decide.try_send(true);}
-                Some("deny")=>{let _=decide.try_send(false);}
-                _=>break,
+            _ = &mut http_server => {
+                let _ = funnel.kill().await;
+                return Err("Local server stopped unexpectedly.");
+            }
+            _ = funnel.wait() => {
+                http_server.abort();
+                return Err("Funnel disconnected.");
+            }
+            msg = session_cmds.recv() => match msg {
+                Some(SessionCmd::PairDecision(allow)) => {
+                    let _ = decide.try_send(allow);
+                }
+                Some(SessionCmd::Stop) | None => break,
             }
         }
     }
-    server.abort();
+
+    http_server.abort();
     let _ = funnel.kill().await;
     Ok(())
 }
 
-// Dropping the per-run runtime also destroys all in-memory OAuth grants.
-fn worker(commands: Receiver<String>, events: Sender<String>) {
+fn spawn_local_restore(ctx: AppContext, snapshot_id: String) {
+    let _ = std::thread::Builder::new()
+        .name("geminilink-ui-restore".into())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                ctx.emit(UiEvent::Notice("Failed to start restore runtime.".into()));
+                return;
+            };
+            let result = rt.block_on(restore_with_approval(&ctx, &snapshot_id, false));
+            match result {
+                Ok(msg) => ctx.emit(UiEvent::Notice(msg)),
+                Err(err) => ctx.emit(UiEvent::Notice(err)),
+            }
+        });
+}
+
+fn handle_shared_command(cmd: UiCommand, ctx: &AppContext, server_running: bool) {
+    match cmd {
+        UiCommand::ApprovalDecision { id, allow } => {
+            if ctx.approvals.resolve(&id, allow) {
+                ctx.emit_pending_approvals();
+            }
+        }
+        UiCommand::RevokeFolder { path } => {
+            let removed = ctx.folders.revoke(Path::new(&path));
+            ctx.emit_folders();
+            if removed {
+                ctx.record_activity(
+                    ActivityCategory::Approval,
+                    ActivityStatus::Ok,
+                    format!("Revoked folder grant {path}"),
+                );
+            }
+        }
+        UiCommand::ClearFolders => {
+            ctx.folders.clear();
+            ctx.emit_folders();
+            ctx.record_activity(
+                ActivityCategory::Approval,
+                ActivityStatus::Ok,
+                "Cleared all folder grants",
+            );
+        }
+        UiCommand::AddSkillDir { path } => {
+            let res = {
+                let guard = ctx.skills.lock().unwrap_or_else(|e| e.into_inner());
+                guard.add_trusted_dir(Path::new(&path))
+            };
+            match res {
+                Ok(added) => {
+                    ctx.emit_skills();
+                    ctx.record_activity(
+                        ActivityCategory::Skill,
+                        ActivityStatus::Ok,
+                        format!("Trusted skill folder {}", display_path(&added)),
+                    );
+                }
+                Err(err) => {
+                    ctx.emit(UiEvent::Notice(format!(
+                        "Could not add skill folder: {err}"
+                    )));
+                }
+            }
+        }
+        UiCommand::RemoveSkillDir { path } => {
+            let res = {
+                let guard = ctx.skills.lock().unwrap_or_else(|e| e.into_inner());
+                guard.remove_trusted_dir(Path::new(&path))
+            };
+            match res {
+                Ok(true) => {
+                    ctx.emit_skills();
+                    ctx.record_activity(
+                        ActivityCategory::Skill,
+                        ActivityStatus::Ok,
+                        format!("Removed trusted skill folder {path}"),
+                    );
+                }
+                Ok(false) => {
+                    ctx.emit_skills();
+                }
+                Err(err) => {
+                    ctx.emit(UiEvent::Notice(format!(
+                        "Could not remove skill folder: {err}"
+                    )));
+                }
+            }
+        }
+        UiCommand::RescanSkills => {
+            ctx.emit_skills();
+            ctx.record_activity(
+                ActivityCategory::Skill,
+                ActivityStatus::Ok,
+                "Rescanned trusted skill folders",
+            );
+        }
+        UiCommand::StopProcess { id } => match ctx.processes.stop(&id) {
+            Ok(stopped) => {
+                ctx.emit_processes();
+                ctx.record_activity(
+                    ActivityCategory::Process,
+                    ActivityStatus::Ok,
+                    if stopped {
+                        format!("Stopped process {id}")
+                    } else {
+                        format!("Process {id} had already exited")
+                    },
+                );
+            }
+            Err(err) => {
+                ctx.emit_processes();
+                ctx.emit(UiEvent::Notice(format!(
+                    "Could not stop process {id}: {err}"
+                )));
+            }
+        },
+        UiCommand::RequestRestore { snapshot_id } => {
+            spawn_local_restore(ctx.clone(), snapshot_id);
+        }
+        UiCommand::RefreshState => {
+            ctx.emit_all();
+        }
+        UiCommand::UpdateSettings(next) => {
+            let (prev_mode, res) = {
+                let guard = ctx.settings.lock().unwrap_or_else(|e| e.into_inner());
+                let prev = guard.get().status_only_mode;
+                let next_settings = AppSettings {
+                    recovery_retention_days: next.recovery_retention_days,
+                    recovery_max_mb: next.recovery_max_mb,
+                    status_only_mode: next.status_only_mode,
+                };
+                (prev, guard.set(next_settings))
+            };
+            match res {
+                Ok(()) => {
+                    ctx.emit_settings();
+                    if server_running && prev_mode != next.status_only_mode {
+                        ctx.emit(UiEvent::Notice(
+                            "Restart the server to apply the tool mode change.".into(),
+                        ));
+                    }
+                    ctx.record_activity(
+                        ActivityCategory::Connection,
+                        ActivityStatus::Ok,
+                        "Updated settings",
+                    );
+                }
+                Err(err) => {
+                    ctx.emit_settings();
+                    ctx.emit(UiEvent::Notice(format!("Could not save settings: {err}")));
+                }
+            }
+        }
+        UiCommand::Start | UiCommand::Stop | UiCommand::Exit | UiCommand::PairDecision { .. } => {}
+    }
+}
+
+fn cleanup_after_stop(ctx: &AppContext) {
+    ctx.approvals.cancel_all();
+    ctx.folders.clear();
+    ctx.processes.stop_all();
+    ctx.emit_pending_approvals();
+    ctx.emit_folders();
+    ctx.emit_processes();
+    ctx.emit(UiEvent::GeminiConnected(false));
+    ctx.emit(UiEvent::PairPrompt(String::new()));
+    ctx.emit(UiEvent::Url(String::new()));
+}
+
+fn build_context(events: Sender<UiEvent>) -> AppContext {
+    let config_path = policy::default_config_path();
+    let skills = SkillsConfig::load_from(&config_path)
+        .or_else(|_| SkillsConfig::load_default())
+        .expect("initialize skills config");
+    let settings = SettingsStore::load_from(&config_path)
+        .or_else(|_| SettingsStore::load_default())
+        .expect("initialize settings store");
+    let recovery_root = RecoveryStore::default_root()
+        .unwrap_or_else(|_| std::env::temp_dir().join("geminilink-recovery"));
+    let (approval_notify_tx, approval_notify_rx) = mpsc::channel::<ApprovalRequest>();
+    let approvals = Arc::new(ApprovalBroker::new(Some(approval_notify_tx)));
+
+    let ctx = AppContext {
+        approvals: Arc::clone(&approvals),
+        folders: Arc::new(FolderGrants::new()),
+        skills: Arc::new(Mutex::new(skills)),
+        settings: Arc::new(Mutex::new(settings)),
+        recovery: Arc::new(RecoveryStore::new(recovery_root)),
+        processes: Arc::new(ProcessManager::new()),
+        activity: Arc::new(ActivityLog::new()),
+        events,
+    };
+
+    let bridge_ctx = ctx.clone();
+    let _ = std::thread::Builder::new()
+        .name("geminilink-approval-bridge".into())
+        .spawn(move || {
+            for _req in approval_notify_rx {
+                bridge_ctx.emit_pending_approvals();
+            }
+        });
+
+    ctx
+}
+
+// Dropping the per-run runtime destroys all in-memory OAuth grants and server state.
+fn worker(commands: Receiver<UiCommand>, events: Sender<UiEvent>) {
+    let ctx = build_context(events);
+    ctx.emit_all();
+    ctx.emit(UiEvent::GeminiConnected(false));
+    ctx.emit(UiEvent::Status("Stopped".into()));
+
     while let Ok(msg) = commands.recv() {
-        if msg == "exit" {
-            return;
+        match msg {
+            UiCommand::Exit => {
+                cleanup_after_stop(&ctx);
+                return;
+            }
+            UiCommand::Start => {}
+            other => {
+                handle_shared_command(other, &ctx, false);
+                continue;
+            }
         }
-        if msg != "start" {
-            continue;
-        }
+
+        let status_only = {
+            let guard = ctx.settings.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get().status_only_mode
+        };
+
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
         else {
-            let _ = events.send("status:Error starting runtime".into());
+            ctx.emit(UiEvent::Status("Error starting runtime".into()));
             continue;
         };
-        let (tx, rx) = channel::channel(4);
-        let mut task = runtime.spawn(session(events.clone(), rx));
-        let result=runtime.block_on(async {
+
+        let (session_tx, session_rx) = channel::channel(8);
+        let mut task = runtime.spawn(session(ctx.clone(), status_only, session_rx));
+        let mut should_exit = false;
+        let mut user_stopped = false;
+
+        let result = runtime.block_on(async {
             loop {
-                tokio::select!{
-                    end=&mut task=> return end.unwrap_or(Err("Server failed.")),
-                    _=tokio::time::sleep(Duration::from_millis(60))=>{
-                        match commands.try_recv(){
-                            Ok(cmd) if cmd=="stop" =>return Ok(()),
-                            Ok(cmd) if cmd=="exit" =>return Err("exit"),
-                            Ok(cmd) if matches!(cmd.as_str(),"allow"|"deny")=>{let _=tx.try_send(cmd);}
-                            Err(mpsc::TryRecvError::Disconnected)=>return Err("exit"),
-                            _=>{}
+                tokio::select! {
+                    end = &mut task => return end.unwrap_or(Err("Server failed.")),
+                    _ = tokio::time::sleep(Duration::from_millis(30)) => {
+                        loop {
+                            match commands.try_recv() {
+                                Ok(UiCommand::Stop) => {
+                                    user_stopped = true;
+                                    let _ = session_tx.try_send(SessionCmd::Stop);
+                                    let _ = tokio::time::timeout(Duration::from_millis(500), &mut task).await;
+                                    return Ok(());
+                                }
+                                Ok(UiCommand::Exit) => {
+                                    should_exit = true;
+                                    let _ = session_tx.try_send(SessionCmd::Stop);
+                                    let _ = tokio::time::timeout(Duration::from_millis(500), &mut task).await;
+                                    return Ok(());
+                                }
+                                Ok(UiCommand::PairDecision { allow }) => {
+                                    let _ = session_tx.try_send(SessionCmd::PairDecision(allow));
+                                }
+                                Ok(UiCommand::Start) => {}
+                                Ok(other) => {
+                                    handle_shared_command(other, &ctx, true);
+                                }
+                                Err(mpsc::TryRecvError::Empty) => break,
+                                Err(mpsc::TryRecvError::Disconnected) => {
+                                    should_exit = true;
+                                    let _ = session_tx.try_send(SessionCmd::Stop);
+                                    return Ok(());
+                                }
+                            }
                         }
                     }
                 }
             }
         });
+
         task.abort();
         drop(runtime);
-        let _ = events.send("pair:".into());
-        let _ = events.send("url:".into());
+        cleanup_after_stop(&ctx);
+
+        if should_exit {
+            return;
+        }
         match result {
-            Err("exit") => return,
-            Err(e) => {
-                let _ = events.send(format!("status:Error. {e}"));
+            Ok(()) if user_stopped => {
+                ctx.emit(UiEvent::Status("Stopped".into()));
+                ctx.record_activity(
+                    ActivityCategory::Connection,
+                    ActivityStatus::Ok,
+                    "Stopped server",
+                );
             }
             Ok(()) => {
-                let _ = events.send("status:Stopped".into());
+                ctx.emit(UiEvent::Status("Stopped".into()));
+            }
+            Err(e) => {
+                ctx.emit(UiEvent::Status(format!("Error. {e}")));
+                ctx.record_activity(
+                    ActivityCategory::Connection,
+                    ActivityStatus::Error,
+                    format!("Server stopped with error: {e}"),
+                );
             }
         }
     }
 }
+
 fn main() {
-    let (commands, rx) = mpsc::channel();
-    let (events, updates) = mpsc::channel();
+    let (commands, rx) = mpsc::channel::<UiCommand>();
+    let (events, updates) = mpsc::channel::<UiEvent>();
     let task = std::thread::spawn(move || worker(rx, events));
     desktop::run(commands, updates);
     let _ = task.join();

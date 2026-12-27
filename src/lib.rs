@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! geminilink MCP server library exposing status-only and full local-approval toolsets.
+
+pub mod tools;
+
 use rmcp::{
     model::{ServerCapabilities, ServerConfig},
     tool, tool_router,
@@ -6,6 +11,8 @@ use rmcp::{
     },
     ServerHandler,
 };
+
+pub use tools::{approval_to_dto, pairing_event_bridge, restore_with_approval, server, AppContext};
 
 #[derive(Clone)]
 struct Probe {
@@ -31,6 +38,7 @@ impl Probe {
         format!("geminilink is online. Verification number {id}")
     }
 }
+
 #[rmcp::tool_handler]
 impl ServerHandler for Probe {
     fn get_info(&self) -> ServerConfig {
@@ -38,6 +46,8 @@ impl ServerHandler for Probe {
     }
 }
 
+/// Status-only MCP router used by pairing and probe smoke tests.
+///
 /// Caller must wrap this service in the pairing authorization layer before serving it.
 pub fn probe(origin: &str, events: std::sync::mpsc::Sender<String>) -> axum::Router {
     let host = origin.trim_start_matches("https://");
