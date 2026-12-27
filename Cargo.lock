@@ -185,6 +185,7 @@ dependencies = [
 name = "desktop"
 version = "0.1.0"
 dependencies = [
+ "policy",
  "windows-sys",
 ]
 
@@ -333,9 +334,14 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "desktop",
+ "files",
  "pairing",
+ "policy",
  "rand 0.8.8",
  "rmcp",
+ "runtime",
+ "schemars",
+ "serde",
  "serde_json",
  "tokio",
  "tower",
@@ -475,6 +481,13 @@ dependencies = [
  "hashbrown",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "installer"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

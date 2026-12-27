@@ -5,6 +5,7 @@ pub mod activity;
 pub mod approvals;
 mod config;
 pub mod folders;
+pub mod ipc;
 mod path_util;
 pub mod settings;
 pub mod skills;
@@ -15,5 +16,9 @@ pub use activity::{
 pub use approvals::{ApprovalBroker, ApprovalError, ApprovalKind, ApprovalRequest};
 pub use config::default_config_path;
 pub use folders::{display_path, FolderError, FolderGrants};
+pub use ipc::{
+    ActivityDto, DuplicateSkillDto, FolderGrantDto, PendingApprovalDto, ProcessDto, RecoveryDto,
+    SettingsDto, SkillsSnapshotDto, TrustedSkillDirDto, UiCommand, UiEvent,
+};
 pub use settings::{AppSettings, SettingsError, SettingsStore};
 pub use skills::{DuplicateSkill, SkillEntry, SkillError, SkillInventory, SkillsConfig};
