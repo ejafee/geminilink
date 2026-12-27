@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub use crate::path_util::display_path;
-use crate::path_util::{path_starts_with, paths_eq};
+use crate::path_util::{path_enters_any_root, path_starts_with, paths_eq};
 
 /// Errors produced when granting or validating access to a filesystem path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +84,7 @@ impl FolderGrants {
         }
 
         let roots = self.list();
-        let lexically_in_grant = lexically_matches_any(target, &roots);
+        let lexically_in_grant = path_enters_any_root(target, &roots);
 
         let resolved = match fs::symlink_metadata(target) {
             Ok(_) => fs::canonicalize(target)
@@ -141,26 +141,6 @@ fn validate_basic_path(path: &Path) -> Result<(), FolderError> {
         ));
     }
     Ok(())
-}
-
-fn lexically_matches_any(target: &Path, roots: &[PathBuf]) -> bool {
-    if roots.iter().any(|root| path_starts_with(target, root)) {
-        return true;
-    }
-    // Check if stripping `..` prefixes reveals an attempt starting from a granted folder.
-    let mut prefix = PathBuf::new();
-    for comp in target.components() {
-        match comp {
-            Component::ParentDir => {
-                if roots.iter().any(|root| path_starts_with(&prefix, root)) {
-                    return true;
-                }
-                prefix.pop();
-            }
-            other => prefix.push(other.as_os_str()),
-        }
-    }
-    false
 }
 
 fn resolve_nonexistent(target: &Path, lexically_in_grant: bool) -> Result<PathBuf, FolderError> {

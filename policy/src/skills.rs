@@ -268,9 +268,8 @@ impl SkillsConfig {
             .filter_map(|p| fs::canonicalize(p).ok())
             .collect();
 
-        let lexically_in_trusted = trusted_roots
-            .iter()
-            .any(|root| path_starts_with(skill_dir, root));
+        let lexically_in_trusted =
+            crate::path_util::path_enters_any_root(skill_dir, &trusted_roots);
 
         let canonical_skill_dir = match fs::canonicalize(skill_dir) {
             Ok(p) => p,

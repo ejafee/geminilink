@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::borrow::Cow;
-use std::path::{Component, Path};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 /// Returns a display string for `path`, stripping Windows verbatim prefixes (`\\?\` and `\\?\UNC\`).
 pub fn display_path(path: &Path) -> String {
@@ -64,6 +65,48 @@ pub(crate) fn normalize_path_key(raw: &str) -> String {
         let trimmed_sep = trim_trailing_seps(&stripped, '/');
         trimmed_sep.to_owned()
     }
+}
+
+/// Checks whether `target` enters any canonical `root` lexically or after resolving existing
+/// prefixes (so Windows 8.3 short paths like `RUNNER~1` still match `runneradmin`).
+pub(crate) fn path_enters_any_root(target: &Path, roots: &[PathBuf]) -> bool {
+    if roots.is_empty() {
+        return false;
+    }
+    if roots.iter().any(|root| path_starts_with(target, root)) {
+        return true;
+    }
+    let mut prefix = PathBuf::new();
+    for comp in target.components() {
+        match comp {
+            Component::ParentDir => {
+                if prefix_matches_any(&prefix, roots) {
+                    return true;
+                }
+                prefix.pop();
+            }
+            Component::CurDir => {}
+            other => {
+                prefix.push(other.as_os_str());
+                if prefix_matches_any(&prefix, roots) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn prefix_matches_any(prefix: &Path, roots: &[PathBuf]) -> bool {
+    if roots.iter().any(|root| path_starts_with(prefix, root)) {
+        return true;
+    }
+    if fs::symlink_metadata(prefix).is_ok() {
+        if let Ok(canon) = fs::canonicalize(prefix) {
+            return roots.iter().any(|root| path_starts_with(&canon, root));
+        }
+    }
+    false
 }
 
 fn trim_trailing_seps(s: &str, sep: char) -> &str {
