@@ -9,6 +9,7 @@ pub use native::run;
 struct Model {
     tab: usize,
     active: bool,
+    stopping: bool,
     status: String,
     url: String,
     pair: String,
@@ -29,12 +30,13 @@ impl Model {
                     .any(|s| value.to_ascii_lowercase().starts_with(s))
                 {
                     self.active = false;
+                    self.stopping = false;
                     self.pair.clear();
                     self.url.clear();
                     self.notice.clear();
                 }
             }
-            "url" => {
+            "url" if self.active && !self.stopping => {
                 self.notice.clear();
                 self.url = if value.starts_with("https://")
                     && !value.chars().any(char::is_whitespace)
@@ -46,7 +48,7 @@ impl Model {
                     String::new()
                 };
             }
-            "pair" => {
+            "pair" if self.active && !self.stopping => {
                 self.pair = value.to_owned();
                 if !value.is_empty() {
                     self.tab = 0;
@@ -70,7 +72,8 @@ impl Model {
                 self.notice.clear();
                 return Some("start");
             }
-            6 if self.active => {
+            6 if self.active && !self.stopping => {
+                self.stopping = true;
                 self.status = "Stopping…".into();
                 self.pair.clear();
                 self.url.clear();
@@ -91,6 +94,21 @@ impl Model {
 mod tests {
     use super::*;
     #[test]
+    fn stale_events_cannot_reopen_the_pair_prompt_after_stop() {
+        let mut m = Model::default();
+        m.action(5);
+        m.action(6);
+        for state in ["status:Stopping", "status:Stopped", "status:Error starting"] {
+            m.receive(state);
+            m.receive("url:https://example.test/mcp");
+            m.receive("pair:Expired 123456");
+            assert!(m.url.is_empty());
+            assert!(m.pair.is_empty());
+            assert_eq!(m.action(9), None);
+        }
+        assert_eq!(m.action(5), Some("start"));
+    }
+    #[test]
     fn reset_clears_link_and_request() {
         let mut m = Model::default();
         assert_eq!(m.action(5), Some("start"));
@@ -108,6 +126,7 @@ mod tests {
     fn pairing_requires_an_active_prompt() {
         let mut m = Model::default();
         assert_eq!(m.action(9), None);
+        m.action(5);
         m.action(3);
         m.receive("pair:Confirm code 1234");
         assert_eq!(m.tab, 0);
@@ -125,6 +144,7 @@ mod tests {
     #[test]
     fn reject_invalid_links_and_bound_logs() {
         let mut m = Model::default();
+        m.action(5);
         for link in [
             "http://localhost:8080/mcp",
             "https://example.test\nmore",
