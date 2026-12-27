@@ -76,7 +76,7 @@ impl View {
                 1..=4 => true,
                 5 => m.tab == 0 && !m.active && !pairing,
                 6 => m.tab == 0 && m.active,
-                7 => m.tab == 0 && !m.url.is_empty() && !pairing,
+                7 => m.tab == 0 && (!m.url.is_empty() || !m.setup.is_empty()) && !pairing,
                 _ => pairing,
             };
             let button = GetDlgItem(hwnd, id);
@@ -173,6 +173,11 @@ impl View {
                     text(36,174,684,40,FG,true,"Pair Gemini with this PC?");
                     text(36,213,684,75,FG,true,&m.pair);
                     text(36,278,684,60,DIM,false,"Only allow a request you started in Gemini. Keep the pairing code private.");
+                } else if !m.setup.is_empty() {
+                    text(36,195,184,36,FG,false,"Setup link");
+                    text(188,190,542,74,FG,false,"Tailscale network permissions");
+                    row(280,"Review access","Open this link in your browser. Check which devices can use Funnel before approving.");
+                    row(368,"Try again","After enabling Funnel, select Start server. Only paste the MCP link into Gemini.");
                 } else if m.url.is_empty() {
                     row(184,"Before you start","Tailscale Funnel makes this server public. Gemini must sign in to use the status tool.");
                     row(274,"Connection test","Check pairing first. Files, skills and terminal commands stay unavailable during this test.");
@@ -354,8 +359,14 @@ unsafe fn show_window(tx: &Sender<String>, rx: &Receiver<String>) -> Result<(), 
             }
         } else if msg.hwnd == hwnd && msg.message == ACTION {
             let id = msg.wParam;
-            if id == 7 && !(&*view).model.url.is_empty() && (&*view).model.pair.is_empty() {
-                (*view).model.notice = if copy_url(hwnd, &(*view).model.url) {
+            let model = &(*view).model;
+            let link = if model.setup.is_empty() {
+                &model.url
+            } else {
+                &model.setup
+            };
+            if id == 7 && !link.is_empty() && model.pair.is_empty() {
+                (*view).model.notice = if copy_url(hwnd, link) {
                     "Link copied."
                 } else {
                     "Clipboard busy. Try again."

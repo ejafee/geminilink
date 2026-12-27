@@ -12,6 +12,7 @@ struct Model {
     stopping: bool,
     status: String,
     url: String,
+    setup: String,
     pair: String,
     recent: VecDeque<String>,
     notice: String,
@@ -23,6 +24,14 @@ impl Model {
             return;
         };
         match key {
+            "setup" if self.active && !self.stopping => {
+                if let Some(node) = value.strip_prefix("https://login.tailscale.com/f/funnel?node=")
+                {
+                    if !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                        self.setup = value.to_owned();
+                    }
+                }
+            }
             "status" => {
                 self.status = value.to_owned();
                 if ["stopped", "error", "failed", "offline"]
@@ -68,6 +77,7 @@ impl Model {
             1..=4 if self.pair.is_empty() => self.tab = id - 1,
             5 if !self.active && self.pair.is_empty() => {
                 self.active = true;
+                self.setup.clear();
                 self.status = "Starting…".into();
                 self.notice.clear();
                 return Some("start");
@@ -93,6 +103,18 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn setup_link_is_separate_from_mcp_and_clears_on_retry() {
+        let mut m = Model::default();
+        m.action(5);
+        m.receive("setup:https://other.example/f/funnel?node=node");
+        assert!(m.setup.is_empty());
+        m.receive("setup:https://login.tailscale.com/f/funnel?node=n123");
+        m.receive("status:Error. Enable Funnel first.");
+        assert!(m.setup.ends_with("n123") && m.url.is_empty());
+        m.action(5);
+        assert!(m.setup.is_empty());
+    }
     #[test]
     fn stale_events_cannot_reopen_the_pair_prompt_after_stop() {
         let mut m = Model::default();

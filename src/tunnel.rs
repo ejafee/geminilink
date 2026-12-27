@@ -87,8 +87,8 @@ pub async fn open(
             .split_whitespace()
             .find(|s| s.starts_with("https://login.tailscale.com/"))
         {
-            let _ = events.send(format!("log:Funnel setup required. {link}"));
-            return Err("Enable Funnel in Tailscale first. See Activity.");
+            let _ = events.send(format!("setup:{link}"));
+            return Err("Enable Funnel in Tailscale first.");
         }
         seen |= line.trim().trim_end_matches('/') == origin;
         if seen && line.contains(&target) {

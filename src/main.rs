@@ -135,10 +135,7 @@ mod tests {
         let mut child = match tunnel::open(port, &origin, &tx).await {
             Ok(child) => child,
             Err(e) => {
-                for line in rx
-                    .try_iter()
-                    .filter(|v| v.starts_with("log:Funnel setup required."))
-                {
+                for line in rx.try_iter().filter(|v| v.starts_with("setup:")) {
                     println!("{line}");
                 }
                 panic!("{e}");
