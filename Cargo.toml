@@ -6,7 +6,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace]
-members = ['desktop','pairing']
+members = ['desktop','pairing','policy','files','runtime']
 resolver = '2'
 
 [dependencies]
