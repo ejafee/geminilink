@@ -1,6 +1,7 @@
 /target/
 /.worktrees/
 /work/
+/dist/
 *.log
 .env
 *.pfx
