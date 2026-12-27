@@ -1,0 +1,42 @@
+geminilink
+Copyright (c) 2026 ejafee
+
+License
+-------
+geminilink is licensed under the GNU Affero General Public License v3.0
+(SPDX-License-Identifier: AGPL-3.0-only). See the LICENSE file in this
+directory for the complete license text.
+
+Corresponding source and build scripts
+--------------------------------------
+https://github.com/ejafee/geminilink
+
+Independence notice
+-------------------
+geminilink is an independent Rust implementation written from scratch for
+Windows. It is not derived from, copied from, or licensed under Gemini
+Bridge's MITNC-licensed code.
+
+Third-party workspace dependencies
+----------------------------------
+The following crates are used across the geminilink workspace. Exact versions
+and license expressions were checked against Cargo.lock and crate manifests.
+
+- rmcp 3.17.0: Apache-2.0
+- axum 0.8.9: MIT
+- tokio 1.55.0: MIT
+- windows-sys 0.61.2: MIT OR Apache-2.0
+- serde 1.0.230: MIT OR Apache-2.0
+- serde_json 1.0.157: MIT OR Apache-2.0
+- schemars 1.2.3: MIT
+- sha2 0.10.9: MIT OR Apache-2.0
+- rand 0.8.8, 0.10.5: MIT OR Apache-2.0
+- base64 0.22.1, 0.23.1: MIT OR Apache-2.0
+- subtle 2.6.1: BSD-3-Clause
+- uuid 1.30.0: Apache-2.0 OR MIT
+- form_urlencoded 1.2.3: MIT OR Apache-2.0
+- jiff 1.1.1: Unlicense OR MIT
+- tower 0.5.3: MIT
+
+Full transitive dependency versions are recorded in Cargo.lock in the
+repository above.
