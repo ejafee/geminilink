@@ -87,7 +87,50 @@ fn write_icon_res(ico_path: &Path, res_path: &Path) -> Result<(), String> {
     fs::write(res_path, res).map_err(|e| format!("write {}: {e}", res_path.display()))
 }
 
+fn configure_embedded_app_exe() {
+    println!("cargo:rustc-check-cfg=cfg(embedded_app_exe)");
+    println!("cargo:rerun-if-env-changed=GEMINILINK_EMBED_APP_EXE");
+    println!("cargo:rerun-if-changed=../LICENSE");
+    println!("cargo:rerun-if-changed=../NOTICE.txt");
+
+    let Some(raw) = env::var_os("GEMINILINK_EMBED_APP_EXE").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let raw_path = PathBuf::from(raw);
+    let meta = fs::metadata(&raw_path).unwrap_or_else(|e| {
+        panic!(
+            "GEMINILINK_EMBED_APP_EXE path '{}' is not accessible: {e}",
+            raw_path.display()
+        )
+    });
+    if !meta.is_file() {
+        panic!(
+            "GEMINILINK_EMBED_APP_EXE path '{}' is not a regular file",
+            raw_path.display()
+        );
+    }
+    if meta.len() == 0 {
+        panic!(
+            "GEMINILINK_EMBED_APP_EXE path '{}' is empty",
+            raw_path.display()
+        );
+    }
+    let canonical = fs::canonicalize(&raw_path).unwrap_or_else(|e| {
+        panic!(
+            "failed to canonicalize GEMINILINK_EMBED_APP_EXE path '{}': {e}",
+            raw_path.display()
+        )
+    });
+    let display_path = canonical.display().to_string();
+    let normalized = display_path.strip_prefix(r"\\?\").unwrap_or(&display_path);
+    println!("cargo:rerun-if-changed={normalized}");
+    println!("cargo:rustc-env=GEMINILINK_EMBED_APP_EXE_PATH={normalized}");
+    println!("cargo:rustc-cfg=embedded_app_exe");
+}
+
 fn main() {
+    configure_embedded_app_exe();
+
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

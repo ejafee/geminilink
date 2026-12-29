@@ -10,12 +10,28 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const APP_NAME: &str = "geminilink";
-const APP_VERSION: &str = "0.1.0";
+const APP_VERSION: &str = "0.1.1";
 const APP_PUBLISHER: &str = "ejafee";
 const PAYLOAD_FILES: &[&str] = &["geminilink.exe", "LICENSE", "NOTICE.txt"];
 const SETUP_EXE_NAME: &str = "geminilink-setup.exe";
 const UNINSTALL_REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\geminilink";
+
+const EMBEDDED_LICENSE: &[u8] = include_bytes!("../../LICENSE");
+const EMBEDDED_NOTICE: &[u8] = include_bytes!("../../NOTICE.txt");
+#[cfg(embedded_app_exe)]
+const EMBEDDED_APP_EXE: Option<&[u8]> = Some(include_bytes!(env!("GEMINILINK_EMBED_APP_EXE_PATH")));
+#[cfg(not(embedded_app_exe))]
+const EMBEDDED_APP_EXE: Option<&[u8]> = None;
+
+enum PayloadSource<'a> {
+    Embedded {
+        app_exe: &'a [u8],
+        license: &'a [u8],
+        notice: &'a [u8],
+    },
+    Directory(&'a Path),
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -77,7 +93,7 @@ fn usage_text() -> String {
            --install           Install {APP_NAME} for the current user (default)\n\
            --uninstall         Remove {APP_NAME} for the current user\n\
            --dir <path>        Override the install directory\n\
-           --source-dir <path> Directory containing geminilink.exe, LICENSE, and NOTICE.txt\n\
+           --source-dir <path> Optional directory overriding the bundled files\n\
            --no-shell          Skip Start Menu shortcut and Windows Apps registration\n\
            --purge-data        With --uninstall, also remove saved settings and recovery copies\n\
            --quiet             Run without confirmation or status dialogs\n\
@@ -217,21 +233,23 @@ fn format_uninstall_command(install_dir: &Path) -> String {
 }
 
 fn install_into(
-    source_dir: &Path,
+    payload: PayloadSource<'_>,
     install_dir: &Path,
     current_setup_exe: Option<&Path>,
 ) -> Result<Vec<String>, String> {
-    if !source_dir.is_dir() {
-        return Err(format!(
-            "Source directory does not exist: {}",
-            source_dir.display()
-        ));
-    }
+    if let PayloadSource::Directory(source_dir) = payload {
+        if !source_dir.is_dir() {
+            return Err(format!(
+                "Source directory does not exist: {}",
+                source_dir.display()
+            ));
+        }
 
-    for name in PAYLOAD_FILES {
-        let src = source_dir.join(name);
-        if !src.is_file() {
-            return Err(format!("Missing required file: {}", src.display()));
+        for name in PAYLOAD_FILES {
+            let src = source_dir.join(name);
+            if !src.is_file() {
+                return Err(format!("Missing required file: {}", src.display()));
+            }
         }
     }
 
@@ -243,19 +261,39 @@ fn install_into(
     })?;
 
     let mut copied = Vec::new();
-    for name in PAYLOAD_FILES {
-        let src = source_dir.join(name);
-        let dst = install_dir.join(name);
-        if !paths_refer_to_same_file(&src, &dst) {
-            fs::copy(&src, &dst).map_err(|e| {
-                format!(
-                    "Failed to copy '{}' to '{}': {e}",
-                    src.display(),
-                    dst.display()
-                )
-            })?;
+    match payload {
+        PayloadSource::Embedded {
+            app_exe,
+            license,
+            notice,
+        } => {
+            for (name, bytes) in [
+                ("geminilink.exe", app_exe),
+                ("LICENSE", license),
+                ("NOTICE.txt", notice),
+            ] {
+                let dst = install_dir.join(name);
+                fs::write(&dst, bytes)
+                    .map_err(|e| format!("Failed to write '{}': {e}", dst.display()))?;
+                copied.push(name.to_string());
+            }
         }
-        copied.push((*name).to_string());
+        PayloadSource::Directory(source_dir) => {
+            for name in PAYLOAD_FILES {
+                let src = source_dir.join(name);
+                let dst = install_dir.join(name);
+                if !paths_refer_to_same_file(&src, &dst) {
+                    fs::copy(&src, &dst).map_err(|e| {
+                        format!(
+                            "Failed to copy '{}' to '{}': {e}",
+                            src.display(),
+                            dst.display()
+                        )
+                    })?;
+                }
+                copied.push((*name).to_string());
+            }
+        }
     }
 
     if let Some(setup_src) = current_setup_exe {
@@ -636,9 +674,20 @@ fn run_install(opts: &CliOptions) -> Result<Option<InstallSummary>, String> {
         Some(dir) => dir.clone(),
         None => default_install_dir()?,
     };
-    let source_dir = match &opts.source_dir {
-        Some(dir) => dir.clone(),
-        None => default_source_dir()?,
+    let default_source;
+    let payload = if let Some(dir) = &opts.source_dir {
+        PayloadSource::Directory(dir)
+    } else if let Some(app_exe) = EMBEDDED_APP_EXE {
+        PayloadSource::Embedded {
+            app_exe,
+            license: EMBEDDED_LICENSE,
+            notice: EMBEDDED_NOTICE,
+        }
+    } else {
+        default_source = default_source_dir().map_err(|e| {
+            format!("{e} (This build does not embed geminilink.exe; pass --source-dir <path>.)")
+        })?;
+        PayloadSource::Directory(&default_source)
     };
 
     if !opts.quiet {
@@ -654,7 +703,17 @@ fn run_install(opts: &CliOptions) -> Result<Option<InstallSummary>, String> {
     }
 
     let current_exe = env::current_exe().ok();
-    let copied_files = install_into(&source_dir, &install_dir, current_exe.as_deref())?;
+    let copied_files = install_into(payload, &install_dir, current_exe.as_deref()).map_err(
+        |e| {
+            if opts.source_dir.is_none() && EMBEDDED_APP_EXE.is_none() {
+                format!(
+                    "{e}\nThis build does not embed geminilink.exe; place the files next to {SETUP_EXE_NAME} or pass --source-dir <path>."
+                )
+            } else {
+                e
+            }
+        },
+    )?;
 
     if !opts.no_shell {
         create_start_menu_shortcut(&install_dir)?;
@@ -868,7 +927,8 @@ mod tests {
         fs::write(recovery_dir.join("snap.bin"), b"backup").expect("write backup");
 
         let setup_exe = seed_source_dir(&src);
-        let copied = install_into(&src, &dst, Some(&setup_exe)).expect("install files");
+        let copied = install_into(PayloadSource::Directory(&src), &dst, Some(&setup_exe))
+            .expect("install files");
         assert_eq!(
             copied,
             vec![
@@ -904,11 +964,69 @@ mod tests {
     }
 
     #[test]
+    fn install_embedded_payload_works_without_sibling_files() {
+        let root = temp_dir("embedded");
+        let solo_dir = root.join("solo");
+        let dst = root.join("app");
+        fs::create_dir_all(&solo_dir).expect("create solo dir");
+        let setup_exe = solo_dir.join(SETUP_EXE_NAME);
+        fs::write(&setup_exe, b"standalone-setup-binary").expect("write setup exe");
+
+        let app_bytes = b"embedded-app-binary";
+        let license_bytes = b"embedded-license-text";
+        let notice_bytes = b"embedded-notice-text";
+        let copied = install_into(
+            PayloadSource::Embedded {
+                app_exe: app_bytes,
+                license: license_bytes,
+                notice: notice_bytes,
+            },
+            &dst,
+            Some(&setup_exe),
+        )
+        .expect("install embedded payload");
+        assert_eq!(
+            copied,
+            vec![
+                "geminilink.exe",
+                "LICENSE",
+                "NOTICE.txt",
+                "geminilink-setup.exe"
+            ]
+        );
+        assert_eq!(
+            fs::read(dst.join("geminilink.exe")).expect("read app"),
+            app_bytes
+        );
+        assert_eq!(
+            fs::read(dst.join("LICENSE")).expect("read license"),
+            license_bytes
+        );
+        assert_eq!(
+            fs::read(dst.join("NOTICE.txt")).expect("read notice"),
+            notice_bytes
+        );
+        assert_eq!(
+            fs::read(dst.join(SETUP_EXE_NAME)).expect("read setup"),
+            b"standalone-setup-binary"
+        );
+
+        let summary =
+            uninstall_from(&dst, Some(&setup_exe), false, &[]).expect("uninstall embedded install");
+        assert!(summary.removed_dir);
+        assert!(!summary.self_delete_scheduled);
+        assert!(!dst.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn install_same_directory_is_idempotent_and_missing_file_fails() {
         let root = temp_dir("idempotent");
         let setup_exe = seed_source_dir(&root);
 
-        let copied = install_into(&root, &root, Some(&setup_exe)).expect("in-place install");
+        let copied = install_into(PayloadSource::Directory(&root), &root, Some(&setup_exe))
+            .expect("in-place install");
         assert_eq!(copied.len(), 4);
         assert!(root.join("geminilink.exe").is_file());
         assert!(root.join(SETUP_EXE_NAME).is_file());
@@ -916,7 +1034,8 @@ mod tests {
         let empty_src = root.join("empty");
         fs::create_dir_all(&empty_src).expect("create empty src");
         let target = root.join("target");
-        let err = install_into(&empty_src, &target, None).expect_err("missing payload fails");
+        let err = install_into(PayloadSource::Directory(&empty_src), &target, None)
+            .expect_err("missing payload fails");
         assert!(err.contains("geminilink.exe"));
         assert!(!target.exists());
 
@@ -938,7 +1057,7 @@ mod tests {
         fs::write(recovery_dir.join("snap.bin"), b"backup").expect("write backup");
 
         let setup_exe = seed_source_dir(&src);
-        install_into(&src, &dst, Some(&setup_exe)).expect("install");
+        install_into(PayloadSource::Directory(&src), &dst, Some(&setup_exe)).expect("install");
         fs::write(dst.join("user-note.txt"), b"keep").expect("write extra file");
 
         let data_dirs = vec![config_dir.clone(), recovery_dir.clone()];
