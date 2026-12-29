@@ -23,7 +23,7 @@ You need Windows 10 or Windows 11, Tailscale for Windows, and Gemini for Windows
 
 ## Install
 
-Download the release bundle and run `geminilink-setup.exe`. It installs per user under `%LOCALAPPDATA%\Programs\geminilink`, creates a Start Menu shortcut, and adds an entry under Windows Settings, Apps. It does not ask for administrator permissions.
+Download `geminilink-setup.exe` from GitHub Releases and run it. It bundles `geminilink.exe`, `LICENSE`, and `NOTICE.txt` inside a single file, so you do not need to download any other files alongside it. It installs per user under `%LOCALAPPDATA%\Programs\geminilink`, creates a Start Menu shortcut, adds an entry under Windows Settings, Apps, and does not ask for administrator permissions.
 
 To run it without dialogs or install to a different folder, pass flags on the command line:
 
@@ -31,31 +31,36 @@ To run it without dialogs or install to a different folder, pass flags on the co
 .\geminilink-setup.exe --install --dir "C:\path\to\geminilink" --quiet
 ```
 
-Supported flags are `--install`, `--uninstall`, `--dir <path>`, `--source-dir <path>`, `--no-shell`, `--purge-data` (only with `--uninstall`), `--quiet`, and `--help`.
+Supported flags are `--install`, `--uninstall`, `--dir <path>`, `--source-dir <path>` (overrides the bundled files), `--no-shell`, `--purge-data` (only with `--uninstall`), `--quiet`, and `--help`.
 
 ## Build from source
 
 Source builds require the Rust toolchain with the MSVC target (`x86_64-pc-windows-msvc`), Visual Studio 2022 Build Tools or Community with the C++ desktop workload, and the Windows SDK (`um` and `ucrt` x64 libraries).
 
-From the repository root in PowerShell:
+From the repository root in PowerShell, run `packaging\build-release.ps1` to build the single-file installer, stage the release folder, and verify SHA-256 checksums.
+
+To run the two-step build manually instead:
 
 ```powershell
-cargo build --release --offline -p geminilink -p installer --bin geminilink --bin geminilink-setup
+cargo build --release --offline -p geminilink --bin geminilink
+$env:GEMINILINK_EMBED_APP_EXE = (Resolve-Path 'target\release\geminilink.exe').Path
+cargo build --release --offline -p installer --bin geminilink-setup
+Remove-Item Env:GEMINILINK_EMBED_APP_EXE -ErrorAction SilentlyContinue
 ```
 
-If your dependencies are not cached locally yet, omit `--offline` on the first build. To stage the release folder and verify SHA-256 checksums, run `packaging\build-release.ps1`. To record binary sizes and idle memory usage for your build, run `packaging\measure.ps1`.
+If your dependencies are not cached locally yet, omit `--offline` on the first build. To record binary sizes and idle memory usage for your build, run `packaging\measure.ps1`.
 
 ## Resource use
 
-Measured with `packaging\measure.ps1` on the v0.1.0 release build:
+Measured with `packaging\measure.ps1` on the v0.1.1 release build:
 
 | Metric | Value |
 | --- | --- |
-| geminilink.exe size | 4935168 bytes (4.71 MB) |
-| geminilink-setup.exe size | 346624 bytes (0.33 MB) |
-| geminilink.exe idle working set (3s) | 21.99 MB |
-| geminilink.exe idle CPU time (3s) | 0.125 s (0.31% across 12 logical CPUs) |
-| Tailscale memory on test machine | 117.21 MB (tailscaled, tailscale-ipn) |
+| geminilink.exe size | 4928000 bytes (4.70 MB) |
+| geminilink-setup.exe size (single-file) | 5310976 bytes (5.06 MB) |
+| geminilink.exe idle working set (3s) | 16.99 MB |
+| geminilink.exe idle CPU time (3s) | 0.109 s (0.29% across 12 logical CPUs) |
+| Tailscale memory on test machine | 26.32 MB (tailscaled) |
 
 ## First run and pairing with Gemini
 
