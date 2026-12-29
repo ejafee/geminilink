@@ -30,5 +30,70 @@ jobs:
       - name: Run smoke client tests
         run: python -B verification/test_smoke.py -v
 
-      - name: Build release binaries
-        run: cargo build --release -p geminilink -p installer --bin geminilink --bin geminilink-setup
+      - name: Build geminilink release binary
+        shell: pwsh
+        run: cargo build --release -p geminilink --bin geminilink
+
+      - name: Build single-file installer
+        shell: pwsh
+        run: |
+          $env:GEMINILINK_EMBED_APP_EXE = Join-Path $env:GITHUB_WORKSPACE 'target\release\geminilink.exe'
+          cargo build --release -p installer --bin geminilink-setup
+
+      - name: Verify standalone single-file installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("geminilink-ci-" + [guid]::NewGuid().ToString('N'))
+          $srcOnly = Join-Path $runRoot 'src_only'
+          $dst = Join-Path $runRoot 'installed'
+          New-Item -ItemType Directory -Path $srcOnly -Force | Out-Null
+          try {
+            $builtSetup = Join-Path $env:GITHUB_WORKSPACE 'target\release\geminilink-setup.exe'
+            $builtApp = Join-Path $env:GITHUB_WORKSPACE 'target\release\geminilink.exe'
+            $copiedSetup = Join-Path $srcOnly 'geminilink-setup.exe'
+            Copy-Item -LiteralPath $builtSetup -Destination $copiedSetup -Force
+
+            $installProc = Start-Process -FilePath $copiedSetup -ArgumentList @('--install', '--dir', "`"$dst`"", '--no-shell', '--quiet') -Wait -PassThru
+            if ($installProc.ExitCode -ne 0) {
+              throw "Standalone install failed with exit code $($installProc.ExitCode)"
+            }
+
+            $expectedHashes = @(
+              @{ Installed = (Join-Path $dst 'geminilink.exe'); Source = $builtApp },
+              @{ Installed = (Join-Path $dst 'LICENSE'); Source = (Join-Path $env:GITHUB_WORKSPACE 'LICENSE') },
+              @{ Installed = (Join-Path $dst 'NOTICE.txt'); Source = (Join-Path $env:GITHUB_WORKSPACE 'NOTICE.txt') }
+            )
+            foreach ($pair in $expectedHashes) {
+              if (-not (Test-Path -LiteralPath $pair.Installed -PathType Leaf)) {
+                throw "Expected installed file missing: $($pair.Installed)"
+              }
+              $actualHash = (Get-FileHash -LiteralPath $pair.Installed -Algorithm SHA256).Hash
+              $expectedHash = (Get-FileHash -LiteralPath $pair.Source -Algorithm SHA256).Hash
+              if ($actualHash -ne $expectedHash) {
+                throw "SHA-256 mismatch for $($pair.Installed): expected $expectedHash, got $actualHash"
+              }
+            }
+
+            $installedSetup = Join-Path $dst 'geminilink-setup.exe'
+            if (-not (Test-Path -LiteralPath $installedSetup -PathType Leaf)) {
+              throw "Expected installed uninstaller missing: $installedSetup"
+            }
+
+            $uninstallProc = Start-Process -FilePath $installedSetup -ArgumentList @('--uninstall', '--dir', "`"$dst`"", '--no-shell', '--quiet') -WorkingDirectory $dst -Wait -PassThru
+            if ($uninstallProc.ExitCode -ne 0) {
+              throw "Standalone uninstall failed with exit code $($uninstallProc.ExitCode)"
+            }
+
+            $deadline = (Get-Date).AddSeconds(10)
+            while ((Test-Path -LiteralPath $dst) -and ((Get-Date) -lt $deadline)) {
+              Start-Sleep -Milliseconds 250
+            }
+            if (Test-Path -LiteralPath $dst) {
+              throw "Install directory still exists after uninstall self-delete wait: $dst"
+            }
+          } finally {
+            if (Test-Path -LiteralPath $runRoot) {
+              Remove-Item -LiteralPath $runRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }

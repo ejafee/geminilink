@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Build, stage, checksum, and verify the geminilink v0.1.0 Windows release bundle.
+# Build, stage, checksum, and verify the geminilink v0.1.1 Windows release bundle.
 
 $ErrorActionPreference = 'Stop'
 
-$Version = '0.1.0'
+$Version = '0.1.1'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $DistDir = Join-Path $RepoRoot "dist\v$Version"
 $ReleaseDir = Join-Path $RepoRoot 'target\release'
@@ -25,12 +25,33 @@ if ((Test-Path -LiteralPath $SdkUm) -and (Test-Path -LiteralPath $SdkUcrt)) {
 
 Push-Location $RepoRoot
 try {
-    & cargo build --release --offline -p geminilink -p installer --bin geminilink --bin geminilink-setup
+    & cargo build --release --offline -p geminilink --bin geminilink
     if ($LASTEXITCODE -ne 0) {
-        throw "cargo build failed with exit code $LASTEXITCODE"
+        throw "geminilink release build failed with exit code $LASTEXITCODE"
+    }
+
+    $env:GEMINILINK_EMBED_APP_EXE = Join-Path $ReleaseDir 'geminilink.exe'
+    & cargo build --release --offline -p installer --bin geminilink-setup
+    if ($LASTEXITCODE -ne 0) {
+        throw "installer release build failed with exit code $LASTEXITCODE"
     }
 } finally {
+    Remove-Item Env:GEMINILINK_EMBED_APP_EXE -ErrorAction SilentlyContinue
     Pop-Location
+}
+
+$AppExePath = Join-Path $ReleaseDir 'geminilink.exe'
+$SetupExePath = Join-Path $ReleaseDir 'geminilink-setup.exe'
+if (-not (Test-Path -LiteralPath $AppExePath -PathType Leaf)) {
+    throw "Built application binary missing: $AppExePath"
+}
+if (-not (Test-Path -LiteralPath $SetupExePath -PathType Leaf)) {
+    throw "Built installer binary missing: $SetupExePath"
+}
+$AppExeLength = (Get-Item -LiteralPath $AppExePath).Length
+$SetupExeLength = (Get-Item -LiteralPath $SetupExePath).Length
+if ($SetupExeLength -le $AppExeLength) {
+    throw "Installer binary ($SetupExeLength bytes) is not larger than geminilink.exe ($AppExeLength bytes); embedded payload may be missing."
 }
 
 if (Test-Path -LiteralPath $DistDir) {
@@ -54,27 +75,25 @@ foreach ($Item in $Artifacts) {
 }
 
 $ReleaseNotes = @'
-# geminilink v0.1.0 release notes
+# geminilink v0.1.1 release notes
 
-First release of geminilink, a per-user Windows desktop application that connects Gemini Chat to local files, agent skills, PowerShell commands, background processes, and Git over an authenticated HTTPS MCP server.
+Maintenance release for geminilink, a per-user Windows desktop application that connects Gemini Chat to local files, agent skills, PowerShell commands, background processes, and Git over an authenticated HTTPS MCP server.
+
+## Changes in v0.1.1
+
+- `geminilink-setup.exe` is now a single-file installer that bundles `geminilink.exe`, `LICENSE`, and `NOTICE.txt`. You can download and double-click `geminilink-setup.exe` alone without keeping other files in the same folder.
+- Fixed Windows 8.3 short-path handling (for example `RUNNER~1`) when classifying folder and skill boundary escape attempts.
 
 ## Included files
 
-- `geminilink.exe`: main Windows application.
-- `geminilink-setup.exe`: per-user installer and uninstaller that does not require administrator permissions.
+Standalone files remain in the release alongside the single-file installer for portable use and verification.
+
+- `geminilink-setup.exe`: self-contained per-user installer and uninstaller that does not ask for administrator permissions.
+- `geminilink.exe`: standalone Windows application for portable use.
 - `LICENSE`: GNU Affero General Public License v3.0 text.
 - `NOTICE.txt`: license notice, source link, and third-party dependency list.
 - `README.md`: installation, pairing, safety controls, recovery, and troubleshooting documentation.
 - `SHA256SUMS.txt`: SHA-256 checksums for the release files.
-
-## What is in v0.1.0
-
-- Foreground Tailscale Funnel HTTPS tunnel owned by the running app process.
-- In-memory OAuth pairing flow with local 6-digit code approval.
-- Status-only mode by default for testing the connection first.
-- Native Win32 desktop window with Start and Stop controls, pairing approval, and recent log lines.
-- Per-user installer supporting `--install`, `--uninstall`, `--dir`, `--source-dir`, `--no-shell`, `--purge-data`, `--quiet`, and `--help`.
-- Core crates in the workspace for approvals, in-memory folder grants, trusted skill directories, bounded recovery copies, PowerShell commands, background processes, and Git operations.
 
 ## Source and license
 
